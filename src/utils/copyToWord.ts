@@ -24,7 +24,6 @@ export function extractSelectedGraph(
   const selectedAtomIds = new Set<string>(selection.atomIds);
   const selectedBondIds = new Set<string>(selection.bondIds);
 
-  // Nếu chọn liên kết thì giữ luôn 2 nguyên tử ở hai đầu liên kết
   for (const bid of selectedBondIds) {
     const b = graph.bonds[bid];
     if (b) {
@@ -75,7 +74,6 @@ export function extractSelectedGraph(
   const symbols: MolecularGraph['symbols'] = {};
   for (const [sid, sym] of Object.entries(graph.symbols || {})) {
     if (sym.anchorAtomId) {
-      // Giữ kèm điện tích, cặp e, gốc tự do neo vào nguyên tử đang chọn
       if (selectedAtomIds.has(sym.anchorAtomId)) {
         symbols[sid] = sym;
       }
@@ -107,75 +105,24 @@ export function extractSelectedGraph(
 }
 
 /**
- * Tính mã kiểm tra CRC-32 chuẩn IEEE 802.3 cho chunk PNG.
- */
-function crc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc ^= bytes[i];
-    for (let j = 0; j < 8; j++) {
-      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-/**
- * Gắn chunk pHYs (mật độ DPI) vào file PNG để Microsoft Word
- * hiển thị đúng kích thước vật lý 1:1 chuẩn ACS 1996.
- */
-async function injectPngDpi(pngBlob: Blob, dpi: number): Promise<Blob> {
-  const buf = await pngBlob.arrayBuffer();
-  const src = new Uint8Array(buf);
-
-  if (
-    src.length < 33 ||
-    src[0] !== 0x89 ||
-    src[1] !== 0x50 ||
-    src[2] !== 0x4e ||
-    src[3] !== 0x47
-  ) {
-    return pngBlob;
-  }
-
-  const ihdrLen = new DataView(buf).getUint32(8, false);
-  const insertPos = 8 + 4 + 4 + ihdrLen + 4;
-
-  const ppm = Math.round(dpi / 0.0254);
-  const typeAndData = new Uint8Array(13);
-  typeAndData.set([0x70, 0x48, 0x59, 0x73], 0); // "pHYs"
-  const tdView = new DataView(typeAndData.buffer);
-  tdView.setUint32(4, ppm, false);
-  tdView.setUint32(8, ppm, false);
-  typeAndData[12] = 1;
-
-  const physChunk = new Uint8Array(21);
-  const chunkView = new DataView(physChunk.buffer);
-  chunkView.setUint32(0, 9, false);
-  physChunk.set(typeAndData, 4);
-  chunkView.setUint32(17, crc32(typeAndData), false);
-
-  const out = new Uint8Array(src.length + physChunk.length);
-  out.set(src.subarray(0, insertPos), 0);
-  out.set(physChunk, insertPos);
-  out.set(src.subarray(insertPos), insertPos + physChunk.length);
-
-  return new Blob([out], { type: 'image/png' });
-}
-
-/**
- * Chuyển chuỗi SVG chuẩn ACS 1996 thành ảnh PNG nền trong suốt hoàn toàn,
- * tự cắt sát viền nét vẽ và gắn DPI chuẩn 1:1 khi dán vào Microsoft Word.
+ * Chuyển chuỗi SVG chuẩn ACS 1996 sang Clipboard với đúng tỉ lệ đã vẽ:
+ * - renderScale: hệ số siêu lấy mẫu nội bộ (5x) để khử răng cưa & cắt viền chính xác.
+ * - wordScale: tỉ lệ hiển thị khi dán vào Word (1 = đúng 1:1 kích thước vẽ ở zoom 100%;
+ *   có thể giảm xuống 0.75 nếu muốn công thức gọn hơn trong văn bản).
  */
 export async function copySvgStringToWord(
   svgString: string,
-  scale = 5
+  renderScale = 5,
+  wordScale = 1
 ): Promise<void> {
   if (!navigator.clipboard || typeof ClipboardItem === 'undefined') {
     throw new Error('Trình duyệt không hỗ trợ copy ảnh vào Clipboard.');
   }
 
-  const createPngBlob = async (): Promise<Blob> => {
+  const buildClipboardAssets = async (): Promise<{
+    pngBlob: Blob;
+    svgBlob: Blob;
+  }> => {
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgString, 'image/svg+xml');
     const svgEl = doc.documentElement;
@@ -184,24 +131,27 @@ export async function copySvgStringToWord(
       svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
 
+    let vbX = 0;
+    let vbY = 0;
     let vbW = parseFloat(svgEl.getAttribute('width') || '') || 400;
     let vbH = parseFloat(svgEl.getAttribute('height') || '') || 300;
     const vb = svgEl.getAttribute('viewBox');
     if (vb) {
       const parts = vb.trim().split(/[\s,]+/).map(Number);
       if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-        vbW = parts[2];
-        vbH = parts[3];
+        [vbX, vbY, vbW, vbH] = parts;
       }
     }
+
+    svgEl.setAttribute('viewBox', `${vbX} ${vbY} ${vbW} ${vbH}`);
     svgEl.setAttribute('width', String(vbW));
     svgEl.setAttribute('height', String(vbH));
 
     const cleanedSvg = new XMLSerializer().serializeToString(svgEl);
-    const svgBlob = new Blob([cleanedSvg], {
+    const sourceSvgBlob = new Blob([cleanedSvg], {
       type: 'image/svg+xml;charset=utf-8',
     });
-    const url = URL.createObjectURL(svgBlob);
+    const url = URL.createObjectURL(sourceSvgBlob);
 
     try {
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -212,23 +162,20 @@ export async function copySvgStringToWord(
         image.src = url;
       });
 
-      const width = img.naturalWidth || vbW;
-      const height = img.naturalHeight || vbH;
-
-      // 1. Render trên nền trắng đồng nhất để khử cả nền trang lẫn ô trắng che nét dưới chữ
+      // 1. Vẽ ở độ phân giải cao (renderScale) để tách nền & cắt sát nét vẽ chính xác
       const rawCanvas = document.createElement('canvas');
-      rawCanvas.width = Math.ceil(width * scale);
-      rawCanvas.height = Math.ceil(height * scale);
+      rawCanvas.width = Math.ceil(vbW * renderScale);
+      rawCanvas.height = Math.ceil(vbH * renderScale);
 
       const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
       if (!rawCtx) throw new Error('Không khởi tạo được Canvas.');
 
       rawCtx.fillStyle = '#ffffff';
       rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
-      rawCtx.scale(scale, scale);
-      rawCtx.drawImage(img, 0, 0, width, height);
+      rawCtx.scale(renderScale, renderScale);
+      rawCtx.drawImage(img, 0, 0, vbW, vbH);
 
-      // 2. White-to-Alpha: chuyển nền trắng thành trong suốt & tìm khung ôm sát nét vẽ
+      // 2. White-to-Alpha: chuyển nền trắng thành trong suốt & tìm khung ôm sát phân tử
       const imageData = rawCtx.getImageData(
         0,
         0,
@@ -255,8 +202,14 @@ export async function copySvgStringToWord(
           } else {
             const a = alphaByte / 255;
             data[idx] = Math.max(0, Math.min(255, Math.round(255 - dr / a)));
-            data[idx + 1] = Math.max(0, Math.min(255, Math.round(255 - dg / a)));
-            data[idx + 2] = Math.max(0, Math.min(255, Math.round(255 - db / a)));
+            data[idx + 1] = Math.max(
+              0,
+              Math.min(255, Math.round(255 - dg / a))
+            );
+            data[idx + 2] = Math.max(
+              0,
+              Math.min(255, Math.round(255 - db / a))
+            );
             data[idx + 3] = alphaByte;
 
             if (x < minX) minX = x;
@@ -273,20 +226,32 @@ export async function copySvgStringToWord(
 
       rawCtx.putImageData(imageData, 0, 0);
 
-      // 3. Cắt sát viền nét vẽ (chừa lề mỏng 3px)
-      const pad = Math.ceil(3 * scale);
-      const cropX = Math.max(0, minX - pad);
-      const cropY = Math.max(0, minY - pad);
-      const cropW = Math.min(cw - cropX, maxX - minX + 1 + pad * 2);
-      const cropH = Math.min(ch - cropY, maxY - minY + 1 + pad * 2);
+      // 3. Cắt sát viền nét vẽ (chừa lề mỏng 3px theo tọa độ SVG)
+      const padPx = Math.ceil(3 * renderScale);
+      const cropX = Math.max(0, minX - padPx);
+      const cropY = Math.max(0, minY - padPx);
+      const cropW = Math.min(cw - cropX, maxX - minX + 1 + padPx * 2);
+      const cropH = Math.min(ch - cropY, maxY - minY + 1 + padPx * 2);
+
+      // Tọa độ & kích thước thật theo hệ SVG gốc (bảo toàn 100% tỉ lệ dài-rộng & kích thước)
+      const svgCropX = vbX + cropX / renderScale;
+      const svgCropY = vbY + cropY / renderScale;
+      const svgCropW = cropW / renderScale;
+      const svgCropH = cropH / renderScale;
+
+      // 4. Xuất PNG đúng kích thước 1:1 (96 DPI trong Word = đúng kích thước vẽ trên màn hình)
+      const outW = Math.max(1, Math.round(svgCropW * wordScale));
+      const outH = Math.max(1, Math.round(svgCropH * wordScale));
 
       const finalCanvas = document.createElement('canvas');
-      finalCanvas.width = cropW;
-      finalCanvas.height = cropH;
+      finalCanvas.width = outW;
+      finalCanvas.height = outH;
 
       const finalCtx = finalCanvas.getContext('2d');
       if (!finalCtx) throw new Error('Không khởi tạo được Canvas xuất.');
 
+      finalCtx.imageSmoothingEnabled = true;
+      finalCtx.imageSmoothingQuality = 'high';
       finalCtx.drawImage(
         rawCanvas,
         cropX,
@@ -295,11 +260,11 @@ export async function copySvgStringToWord(
         cropH,
         0,
         0,
-        cropW,
-        cropH
+        outW,
+        outH
       );
 
-      const rawBlob = await new Promise<Blob>((resolve, reject) => {
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
         finalCanvas.toBlob(
           (blob) =>
             blob ? resolve(blob) : reject(new Error('Lỗi xuất ảnh PNG.')),
@@ -307,15 +272,53 @@ export async function copySvgStringToWord(
         );
       });
 
-      // 4. Chuẩn ACS 1996: 40px = 14.40pt (0.2 inch) => 200 DPI ở tỷ lệ 1x
-      const BASE_SVG_DPI = 200;
-      return await injectPngDpi(rawBlob, BASE_SVG_DPI * scale);
+      // 5. Tạo thêm bản Vector SVG đã cắt sát viền (dùng cho Paste Special -> SVG trong Word)
+      svgEl.style.background = 'transparent';
+      svgEl.style.backgroundColor = 'transparent';
+      for (const rect of Array.from(svgEl.querySelectorAll('rect'))) {
+        const fill = (rect.getAttribute('fill') || '').toLowerCase();
+        const rw = rect.getAttribute('width') || '';
+        const rh = rect.getAttribute('height') || '';
+        const isWhite =
+          fill === '#fff' || fill === '#ffffff' || fill === 'white';
+        const isFullPage =
+          rw === '100%' ||
+          (parseFloat(rw) >= vbW * 0.9 && parseFloat(rh) >= vbH * 0.9);
+        if (isWhite && isFullPage) {
+          rect.remove();
+        }
+      }
+
+      const ptW = svgCropW * wordScale * 0.75; // 1 CSS px (96 DPI) = 0.75 pt
+      const ptH = svgCropH * wordScale * 0.75;
+      svgEl.setAttribute(
+        'viewBox',
+        `${svgCropX.toFixed(2)} ${svgCropY.toFixed(2)} ${svgCropW.toFixed(2)} ${svgCropH.toFixed(2)}`
+      );
+      svgEl.setAttribute('width', `${ptW.toFixed(2)}pt`);
+      svgEl.setAttribute('height', `${ptH.toFixed(2)}pt`);
+
+      const croppedSvgStr = new XMLSerializer().serializeToString(svgEl);
+      const svgBlob = new Blob([croppedSvgStr], { type: 'image/svg+xml' });
+
+      return { pngBlob, svgBlob };
     } finally {
       URL.revokeObjectURL(url);
     }
   };
 
-  await navigator.clipboard.write([
-    new ClipboardItem({ 'image/png': createPngBlob() }),
-  ]);
+  const assetsPromise = buildClipboardAssets();
+
+  const clipboardData: Record<string, Promise<Blob>> = {
+    'image/png': assetsPromise.then((a) => a.pngBlob),
+  };
+
+  const supportsSvg =
+    typeof ClipboardItem.supports === 'function' &&
+    ClipboardItem.supports('image/svg+xml');
+  if (supportsSvg) {
+    clipboardData['image/svg+xml'] = assetsPromise.then((a) => a.svgBlob);
+  }
+
+  await navigator.clipboard.write([new ClipboardItem(clipboardData)]);
 }
