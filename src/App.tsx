@@ -5,7 +5,11 @@ import { useChemStore } from './core/store';
 import { ToolType } from './core/types';
 import { NICKNAME_DEFINITIONS } from './engine/chemistry';
 import { exportGraphToACSSvg } from './engine/geometry';
-import { copySvgStringToWord, extractSelectedGraph } from './utils/copyToWord';
+import {
+  copySvgStringToWord,
+  downloadPngForWord,
+  extractSelectedGraph,
+} from './utils/copyToWord';
 import { exportGraphToCDXML } from './io/cdxml';
 import {
   ensureOpenChemLibLoaded,
@@ -214,7 +218,29 @@ export function App() {
         );
         return;
       }
-
+if (isMod && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        const {
+          graph: latestGraph,
+          selection: latestSelection,
+          showTerminalMethyls: latestShowMethyls,
+        } = useChemStore.getState();
+        const { graph: targetGraph, isPartial } = extractSelectedGraph(
+          latestGraph,
+          latestSelection
+        );
+        const svgContent = exportGraphToACSSvg(targetGraph, latestShowMethyls);
+        downloadPngForWord(svgContent, 600).then(
+          () =>
+            showToast(
+              isPartial
+                ? 'Đã tải PNG 600 DPI vùng chọn — kéo thẳng vào Word 1:1 siêu nét'
+                : 'Đã tải PNG 600 DPI — kéo thẳng vào Word 1:1 siêu nét'
+            ),
+          (err) => showToast(err instanceof Error ? err.message : 'Lỗi tải PNG')
+        );
+        return;
+      }
       if (isMod && !e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         const svgContent = exportGraphToACSSvg(graph, showTerminalMethyls);
