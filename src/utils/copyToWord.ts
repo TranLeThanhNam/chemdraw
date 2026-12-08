@@ -1,7 +1,64 @@
 /**
- * Chuyển chuỗi SVG chuẩn ACS 1996 thành ảnh PNG nền trong suốt,
- * tự động cắt sát viền phân tử, độ phân giải cao (5x ~ 480 DPI)
- * để dán vào Word hòa thẳng vào trang giấy như vẽ trực tiếp.
+ * Tính mã kiểm tra CRC-32 chuẩn IEEE 802.3 cho chunk PNG.
+ */
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/**
+ * Gắn chunk pHYs (mật độ DPI) vào file PNG để Microsoft Word
+ * hiển thị đúng kích thước vật lý 1:1 chuẩn ACS 1996 thay vì phóng to.
+ */
+async function injectPngDpi(pngBlob: Blob, dpi: number): Promise<Blob> {
+  const buf = await pngBlob.arrayBuffer();
+  const src = new Uint8Array(buf);
+
+  // Kiểm tra chữ ký PNG hợp lệ
+  if (
+    src.length < 33 ||
+    src[0] !== 0x89 ||
+    src[1] !== 0x50 ||
+    src[2] !== 0x4e ||
+    src[3] !== 0x47
+  ) {
+    return pngBlob;
+  }
+
+  const ihdrLen = new DataView(buf).getUint32(8, false);
+  const insertPos = 8 + 4 + 4 + ihdrLen + 4; // Ngay sau chunk IHDR
+
+  const ppm = Math.round(dpi / 0.0254); // pixels per meter
+  const typeAndData = new Uint8Array(13);
+  typeAndData.set([0x70, 0x48, 0x59, 0x73], 0); // "pHYs"
+  const tdView = new DataView(typeAndData.buffer);
+  tdView.setUint32(4, ppm, false);
+  tdView.setUint32(8, ppm, false);
+  typeAndData[12] = 1; // đơn vị: mét
+
+  const physChunk = new Uint8Array(21);
+  const chunkView = new DataView(physChunk.buffer);
+  chunkView.setUint32(0, 9, false); // độ dài data = 9 byte
+  physChunk.set(typeAndData, 4);
+  chunkView.setUint32(17, crc32(typeAndData), false);
+
+  const out = new Uint8Array(src.length + physChunk.length);
+  out.set(src.subarray(0, insertPos), 0);
+  out.set(physChunk, insertPos);
+  out.set(src.subarray(insertPos), insertPos + physChunk.length);
+
+  return new Blob([out], { type: 'image/png' });
+}
+
+/**
+ * Chuyển chuỗi SVG chuẩn ACS 1996 thành ảnh PNG nền trong suốt hoàn toàn,
+ * tự cắt sát viền nét vẽ và gắn DPI chuẩn 1:1 khi dán vào Microsoft Word.
  */
 export async function copySvgStringToWord(
   svgString: string,
@@ -20,24 +77,9 @@ export async function copySvgStringToWord(
       svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
 
-    // Xóa nền trắng nếu SVG có gắn sẵn background hoặc rect nền toàn trang
-    svgEl.style.background = 'transparent';
-    svgEl.style.backgroundColor = 'transparent';
-    const firstRect = svgEl.querySelector(':scope > rect');
-    if (firstRect) {
-      const fill = (firstRect.getAttribute('fill') || '').toLowerCase();
-      const w = firstRect.getAttribute('width') || '';
-      if (
-        (fill === '#fff' || fill === '#ffffff' || fill === 'white') &&
-        (w === '100%' || w === svgEl.getAttribute('width'))
-      ) {
-        firstRect.remove();
-      }
-    }
-
-    // Lấy kích thước thực từ viewBox
-    let vbW = Number(svgEl.getAttribute('width')) || 400;
-    let vbH = Number(svgEl.getAttribute('height')) || 300;
+    // Lấy kích thước chuẩn từ viewBox và gắn tường minh width/height
+    let vbW = parseFloat(svgEl.getAttribute('width') || '') || 400;
+    let vbH = parseFloat(svgEl.getAttribute('height') || '') || 300;
     const vb = svgEl.getAttribute('viewBox');
     if (vb) {
       const parts = vb.trim().split(/[\s,]+/).map(Number);
@@ -46,6 +88,8 @@ export async function copySvgStringToWord(
         vbH = parts[3];
       }
     }
+    svgEl.setAttribute('width', String(vbW));
+    svgEl.setAttribute('height', String(vbH));
 
     const cleanedSvg = new XMLSerializer().serializeToString(svgEl);
     const svgBlob = new Blob([cleanedSvg], {
@@ -65,7 +109,7 @@ export async function copySvgStringToWord(
       const width = img.naturalWidth || vbW;
       const height = img.naturalHeight || vbH;
 
-      // 1. Vẽ lên canvas nền trong suốt (không tô trắng)
+      // 1. Vẽ lên canvas nền trắng đồng nhất để khử nền + khử ô trắng che chữ cùng lúc
       const rawCanvas = document.createElement('canvas');
       rawCanvas.width = Math.ceil(width * scale);
       rawCanvas.height = Math.ceil(height * scale);
@@ -73,16 +117,19 @@ export async function copySvgStringToWord(
       const rawCtx = rawCanvas.getContext('2d', { willReadFrequently: true });
       if (!rawCtx) throw new Error('Không khởi tạo được Canvas.');
 
+      rawCtx.fillStyle = '#ffffff';
+      rawCtx.fillRect(0, 0, rawCanvas.width, rawCanvas.height);
       rawCtx.scale(scale, scale);
       rawCtx.drawImage(img, 0, 0, width, height);
 
-      // 2. Quét pixel để tự động cắt sát viền nét vẽ (bỏ hết khoảng trống thừa)
-      const { data, width: cw, height: ch } = rawCtx.getImageData(
+      // 2. Chuyển màu trắng thành trong suốt (White-to-Alpha) & tìm khung ôm sát nét vẽ
+      const imageData = rawCtx.getImageData(
         0,
         0,
         rawCanvas.width,
         rawCanvas.height
       );
+      const { data, width: cw, height: ch } = imageData;
 
       let minX = cw;
       let minY = ch;
@@ -91,8 +138,21 @@ export async function copySvgStringToWord(
 
       for (let y = 0; y < ch; y++) {
         for (let x = 0; x < cw; x++) {
-          const alpha = data[(y * cw + x) * 4 + 3];
-          if (alpha > 10) {
+          const idx = (y * cw + x) * 4;
+          const dr = 255 - data[idx];
+          const dg = 255 - data[idx + 1];
+          const db = 255 - data[idx + 2];
+          const alphaByte = Math.max(dr, dg, db);
+
+          if (alphaByte <= 6) {
+            data[idx + 3] = 0;
+          } else {
+            const a = alphaByte / 255;
+            data[idx] = Math.max(0, Math.min(255, Math.round(255 - dr / a)));
+            data[idx + 1] = Math.max(0, Math.min(255, Math.round(255 - dg / a)));
+            data[idx + 2] = Math.max(0, Math.min(255, Math.round(255 - db / a)));
+            data[idx + 3] = alphaByte;
+
             if (x < minX) minX = x;
             if (x > maxX) maxX = x;
             if (y < minY) minY = y;
@@ -105,45 +165,9 @@ export async function copySvgStringToWord(
         throw new Error('Không có công thức nào trên bảng vẽ để copy.');
       }
 
-      // Thêm lề mỏng 4px để nét ngoài cùng không bị cụt
-      const pad = Math.ceil(4 * scale);
+      // Ghi lại dữ liệu đã tách nền trong suốt vào rawCanvas
+      rawCtx.putImageData(imageData, 0, 0);
+
+      // 3. Cắt sát viền nét vẽ (chừa lề mỏng 3px)
+      const pad = Math.ceil(3 * scale);
       const cropX = Math.max(0, minX - pad);
-      const cropY = Math.max(0, minY - pad);
-      const cropW = Math.min(cw - cropX, maxX - minX + 1 + pad * 2);
-      const cropH = Math.min(ch - cropY, maxY - minY + 1 + pad * 2);
-
-      const finalCanvas = document.createElement('canvas');
-      finalCanvas.width = cropW;
-      finalCanvas.height = cropH;
-
-      const finalCtx = finalCanvas.getContext('2d');
-      if (!finalCtx) throw new Error('Không khởi tạo được Canvas xuất.');
-
-      finalCtx.drawImage(
-        rawCanvas,
-        cropX,
-        cropY,
-        cropW,
-        cropH,
-        0,
-        0,
-        cropW,
-        cropH
-      );
-
-      return await new Promise<Blob>((resolve, reject) => {
-        finalCanvas.toBlob(
-          (blob) =>
-            blob ? resolve(blob) : reject(new Error('Lỗi xuất ảnh PNG.')),
-          'image/png'
-        );
-      });
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-  };
-
-  await navigator.clipboard.write([
-    new ClipboardItem({ 'image/png': createPngBlob() }),
-  ]);
-}
