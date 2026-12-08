@@ -5,7 +5,7 @@ import { useChemStore } from './core/store';
 import { ToolType } from './core/types';
 import { NICKNAME_DEFINITIONS } from './engine/chemistry';
 import { exportGraphToACSSvg } from './engine/geometry';
-import { copySvgStringToWord } from './utils/copyToWord';
+import { copySvgStringToWord, extractSelectedGraph } from './utils/copyToWord';
 import { exportGraphToCDXML } from './io/cdxml';
 import {
   ensureOpenChemLibLoaded,
@@ -193,9 +193,23 @@ export function App() {
 
       if (isMod && !e.shiftKey && e.key.toLowerCase() === 'c') {
         e.preventDefault();
-        const svgContent = exportGraphToACSSvg(graph, showTerminalMethyls);
-        copySvgStringToWord(svgContent, 4).then(
-          () => showToast('Đã copy ảnh nét cao (ACS 1996) — nhấn Ctrl+V để dán vào Word'),
+        const {
+          graph: latestGraph,
+          selection: latestSelection,
+          showTerminalMethyls: latestShowMethyls,
+        } = useChemStore.getState();
+        const { graph: targetGraph, isPartial } = extractSelectedGraph(
+          latestGraph,
+          latestSelection
+        );
+        const svgContent = exportGraphToACSSvg(targetGraph, latestShowMethyls);
+        copySvgStringToWord(svgContent, 5).then(
+          () =>
+            showToast(
+              isPartial
+                ? 'Đã copy vùng đang chọn (ACS 1996) — nhấn Ctrl+V vào Word'
+                : 'Đã copy toàn bộ bảng vẽ (ACS 1996) — nhấn Ctrl+V vào Word'
+            ),
           (err) => showToast(err instanceof Error ? err.message : 'Lỗi copy ảnh')
         );
         return;
