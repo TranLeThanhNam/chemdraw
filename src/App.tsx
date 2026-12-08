@@ -364,4 +364,164 @@ export function App() {
         <Canvas onResizeCanvas={setCanvasSize} />
 
         {toastMessage && (
-          <div className="pointer-events-none absolute bottom-4 right-4 rounded-md border border-neutral-800 bg-neutral-900/95 px-3.5 py-2 text-
+          <div className="pointer-events-none absolute bottom-4 right-4 rounded-md border border-neutral-800 bg-neutral-900/95 px-3.5 py-2 text-xs font-medium text-white shadow-lg z-40">
+            {toastMessage}
+          </div>
+        )}
+      </div>
+
+      <StatusBar canvasSize={canvasSize} />
+
+      <ChemIOModal
+        isOpen={chemIOState.open}
+        initialTab={chemIOState.tab}
+        onClose={() => setChemIOState({ ...chemIOState, open: false })}
+      />
+
+      {/* Modal 1: Complete Guide Phases 1–4 */}
+      {helpOpen && (
+        <div
+          onClick={() => setHelpOpen(false)}
+          className="fixed inset-0 flex items-center justify-center bg-black/40 p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-neutral-300 bg-white p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-neutral-200 pb-2.5">
+              <div>
+                <h2 className="text-sm font-bold text-neutral-900">
+                  ChemDraw Web (Phases 1–4) — Chuẩn ACS Document 1996 & OpenChemLib
+                </h2>
+                <p className="text-xs text-neutral-500">
+                  Độ dài liên kết {ACS_1996.BOND_LENGTH}px (14.40pt CDXML) • Nét {ACS_1996.LINE_WIDTH}px (0.60pt) • Wedge {ACS_1996.WEDGE_WIDTH}px (2.00pt)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(false)}
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+              <div className="rounded-lg border border-blue-200 bg-blue-50/50 p-3">
+                <div className="mb-1.5 font-bold text-blue-950">
+                  Phase 1–2: Hotkeys 1:1 & Nicknames
+                </div>
+                <ul className="space-y-1 text-neutral-800">
+                  <li>• <strong>Hover đỉnh + c,o,n,s,p,f,l,b,i:</strong> Gán dị tố & tự tính H ẩn</li>
+                  <li>• <strong>Hover đỉnh + m,e,t / Shift+P,B,O,T:</strong> Me, Et, Ts / Ph, Boc, OTf, TMS</li>
+                  <li>• <strong>Hover đỉnh/cạnh + 1,2,3,w,d,a,6:</strong> Sprout liên kết & ghép vòng</li>
+                  <li>• <strong>Ctrl+Shift+E / C:</strong> Expand / Contract Nickname Label</li>
+                </ul>
+              </div>
+
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3">
+                <div className="mb-1.5 font-bold text-emerald-950">
+                  Phase 3–4: Cơ chế, SMILES/V2000, CIP & CDXML
+                </div>
+                <ul className="space-y-1 text-neutral-800">
+                  <li>• <strong>Ctrl+C:</strong> Copy ảnh nét cao (ACS 1996) dán trực tiếp vào Word</li>
+                  <li>• <strong>Ctrl+V / Ctrl+Shift+M:</strong> Dán trực tiếp SMILES hoặc Molfile V2000</li>
+                  <li>• <strong>Ctrl+Shift+K:</strong> <strong>Clean Up Structure</strong> (OpenChemLib / 2D)</li>
+                  <li>• <strong>Nhãn CIP R/S & E/Z:</strong> Tự nhận diện tâm bất đối & anken</li>
+                  <li>• <strong>Ctrl+D / .cdxml:</strong> Xuất file <strong>.cdxml</strong> chuẩn ChemDraw 22.0</li>
+                  <li>• <strong>Ctrl+Shift+A / D:</strong> Align & Distribute sơ đồ phản ứng</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Nicknames Dictionary */}
+      {nicknamesModalOpen && (
+        <div
+          onClick={() => setNicknamesModalOpen(false)}
+          className="fixed inset-0 flex items-center justify-center bg-black/40 p-4 z-50"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-neutral-300 bg-white p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-neutral-200 pb-2.5">
+              <div>
+                <h2 className="text-sm font-bold text-neutral-900">
+                  Bảng Nicknames Nhóm Chức & Nhóm Bảo Vệ Chuẩn ChemDraw
+                </h2>
+                <p className="text-xs text-neutral-500">
+                  Click một Nickname để đóng dấu lên đỉnh (hoặc áp dụng cho vùng chọn), hỗ trợ Expand & Contract hai chiều
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNicknamesModalOpen(false)}
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  expandLabels();
+                  setNicknamesModalOpen(false);
+                }}
+                className="flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                <span>Expand Label (Ctrl+Shift+E)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  contractSelectionToLabel();
+                  setNicknamesModalOpen(false);
+                }}
+                className="flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                <span>Contract Selection (Ctrl+Shift+C)</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              {Object.values(NICKNAME_DEFINITIONS).map((def) => (
+                <button
+                  key={def.symbol}
+                  type="button"
+                  onClick={() => {
+                    setActiveNickname(def.symbol);
+                    setNicknamesModalOpen(false);
+                  }}
+                  className="flex flex-col items-start rounded-lg border border-neutral-200 p-2 text-left hover:border-blue-500 hover:bg-blue-50 transition-colors"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <span className="font-bold text-blue-900 text-sm">
+                      {def.symbol}
+                    </span>
+                    {def.reversedSymbol !== def.symbol && (
+                      <span className="rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] text-neutral-600">
+                        ↔ {def.reversedSymbol}
+                      </span>
+                    )}
+                  </div>
+                  <span className="mt-0.5 text-[11px] text-neutral-600">
+                    {def.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default App;
