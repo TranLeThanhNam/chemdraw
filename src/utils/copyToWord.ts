@@ -1,3 +1,111 @@
+import { MolecularGraph, SelectionState } from '../core/types';
+
+/**
+ * Lọc lấy đúng phần phân tử / mũi tên / chữ đang được bôi đen bằng Marquee.
+ * Nếu chưa bôi đen gì thì tự động trả về toàn bộ bảng vẽ.
+ */
+export function extractSelectedGraph(
+  graph: MolecularGraph,
+  selection: SelectionState
+): { graph: MolecularGraph; isPartial: boolean } {
+  const hasSelection =
+    selection.atomIds.length > 0 ||
+    selection.bondIds.length > 0 ||
+    selection.textIds.length > 0 ||
+    selection.reactionArrowIds.length > 0 ||
+    selection.mechanismArrowIds.length > 0 ||
+    selection.symbolIds.length > 0 ||
+    selection.bracketIds.length > 0;
+
+  if (!hasSelection) {
+    return { graph, isPartial: false };
+  }
+
+  const selectedAtomIds = new Set<string>(selection.atomIds);
+  const selectedBondIds = new Set<string>(selection.bondIds);
+
+  // Nếu chọn liên kết thì giữ luôn 2 nguyên tử ở hai đầu liên kết
+  for (const bid of selectedBondIds) {
+    const b = graph.bonds[bid];
+    if (b) {
+      selectedAtomIds.add(b.from);
+      selectedAtomIds.add(b.to);
+    }
+  }
+
+  const atoms: MolecularGraph['atoms'] = {};
+  for (const aid of selectedAtomIds) {
+    if (graph.atoms[aid]) {
+      atoms[aid] = graph.atoms[aid];
+    }
+  }
+
+  const bonds: MolecularGraph['bonds'] = {};
+  for (const [bid, bond] of Object.entries(graph.bonds)) {
+    if (
+      selectedBondIds.has(bid) ||
+      (selectedAtomIds.has(bond.from) && selectedAtomIds.has(bond.to))
+    ) {
+      bonds[bid] = bond;
+    }
+  }
+
+  const texts: MolecularGraph['texts'] = {};
+  for (const tid of selection.textIds) {
+    if (graph.texts[tid]) {
+      texts[tid] = graph.texts[tid];
+    }
+  }
+
+  const reactionArrows: MolecularGraph['reactionArrows'] = {};
+  for (const rid of selection.reactionArrowIds) {
+    if (graph.reactionArrows[rid]) {
+      reactionArrows[rid] = graph.reactionArrows[rid];
+    }
+  }
+
+  const mechanismArrows: MolecularGraph['mechanismArrows'] = {};
+  for (const mid of selection.mechanismArrowIds) {
+    if (graph.mechanismArrows[mid]) {
+      mechanismArrows[mid] = graph.mechanismArrows[mid];
+    }
+  }
+
+  const selectedSymbolIds = new Set<string>(selection.symbolIds);
+  const symbols: MolecularGraph['symbols'] = {};
+  for (const [sid, sym] of Object.entries(graph.symbols || {})) {
+    if (sym.anchorAtomId) {
+      // Giữ kèm điện tích, cặp e, gốc tự do neo vào nguyên tử đang chọn
+      if (selectedAtomIds.has(sym.anchorAtomId)) {
+        symbols[sid] = sym;
+      }
+    } else if (selectedSymbolIds.has(sid)) {
+      symbols[sid] = sym;
+    }
+  }
+
+  const brackets: MolecularGraph['brackets'] = {};
+  for (const brkId of selection.bracketIds) {
+    if (graph.brackets[brkId]) {
+      brackets[brkId] = graph.brackets[brkId];
+    }
+  }
+
+  return {
+    graph: {
+      ...graph,
+      atoms,
+      bonds,
+      texts,
+      reactionArrows,
+      mechanismArrows,
+      symbols,
+      brackets,
+    },
+    isPartial: true,
+  };
+}
+
 /**
  * Tính mã kiểm tra CRC-32 chuẩn IEEE 802.3 cho chunk PNG.
  */
@@ -14,13 +122,12 @@ function crc32(bytes: Uint8Array): number {
 
 /**
  * Gắn chunk pHYs (mật độ DPI) vào file PNG để Microsoft Word
- * hiển thị đúng kích thước vật lý 1:1 chuẩn ACS 1996 thay vì phóng to.
+ * hiển thị đúng kích thước vật lý 1:1 chuẩn ACS 1996.
  */
 async function injectPngDpi(pngBlob: Blob, dpi: number): Promise<Blob> {
   const buf = await pngBlob.arrayBuffer();
   const src = new Uint8Array(buf);
 
-  // Kiểm tra chữ ký PNG hợp lệ
   if (
     src.length < 33 ||
     src[0] !== 0x89 ||
@@ -32,19 +139,19 @@ async function injectPngDpi(pngBlob: Blob, dpi: number): Promise<Blob> {
   }
 
   const ihdrLen = new DataView(buf).getUint32(8, false);
-  const insertPos = 8 + 4 + 4 + ihdrLen + 4; // Ngay sau chunk IHDR
+  const insertPos = 8 + 4 + 4 + ihdrLen + 4;
 
-  const ppm = Math.round(dpi / 0.0254); // pixels per meter
+  const ppm = Math.round(dpi / 0.0254);
   const typeAndData = new Uint8Array(13);
   typeAndData.set([0x70, 0x48, 0x59, 0x73], 0); // "pHYs"
   const tdView = new DataView(typeAndData.buffer);
   tdView.setUint32(4, ppm, false);
   tdView.setUint32(8, ppm, false);
-  typeAndData[12] = 1; // đơn vị: mét
+  typeAndData[12] = 1;
 
   const physChunk = new Uint8Array(21);
   const chunkView = new DataView(physChunk.buffer);
-  chunkView.setUint32(0, 9, false); // độ dài data = 9 byte
+  chunkView.setUint32(0, 9, false);
   physChunk.set(typeAndData, 4);
   chunkView.setUint32(17, crc32(typeAndData), false);
 
@@ -77,7 +184,6 @@ export async function copySvgStringToWord(
       svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
     }
 
-    // Lấy kích thước chuẩn từ viewBox và gắn tường minh width/height
     let vbW = parseFloat(svgEl.getAttribute('width') || '') || 400;
     let vbH = parseFloat(svgEl.getAttribute('height') || '') || 300;
     const vb = svgEl.getAttribute('viewBox');
@@ -109,7 +215,7 @@ export async function copySvgStringToWord(
       const width = img.naturalWidth || vbW;
       const height = img.naturalHeight || vbH;
 
-      // 1. Vẽ lên canvas nền trắng đồng nhất để khử nền + khử ô trắng che chữ cùng lúc
+      // 1. Render trên nền trắng đồng nhất để khử cả nền trang lẫn ô trắng che nét dưới chữ
       const rawCanvas = document.createElement('canvas');
       rawCanvas.width = Math.ceil(width * scale);
       rawCanvas.height = Math.ceil(height * scale);
@@ -122,7 +228,7 @@ export async function copySvgStringToWord(
       rawCtx.scale(scale, scale);
       rawCtx.drawImage(img, 0, 0, width, height);
 
-      // 2. Chuyển màu trắng thành trong suốt (White-to-Alpha) & tìm khung ôm sát nét vẽ
+      // 2. White-to-Alpha: chuyển nền trắng thành trong suốt & tìm khung ôm sát nét vẽ
       const imageData = rawCtx.getImageData(
         0,
         0,
@@ -162,12 +268,54 @@ export async function copySvgStringToWord(
       }
 
       if (maxX < minX || maxY < minY) {
-        throw new Error('Không có công thức nào trên bảng vẽ để copy.');
+        throw new Error('Không có công thức nào trong vùng chọn để copy.');
       }
 
-      // Ghi lại dữ liệu đã tách nền trong suốt vào rawCanvas
       rawCtx.putImageData(imageData, 0, 0);
 
       // 3. Cắt sát viền nét vẽ (chừa lề mỏng 3px)
       const pad = Math.ceil(3 * scale);
       const cropX = Math.max(0, minX - pad);
+      const cropY = Math.max(0, minY - pad);
+      const cropW = Math.min(cw - cropX, maxX - minX + 1 + pad * 2);
+      const cropH = Math.min(ch - cropY, maxY - minY + 1 + pad * 2);
+
+      const finalCanvas = document.createElement('canvas');
+      finalCanvas.width = cropW;
+      finalCanvas.height = cropH;
+
+      const finalCtx = finalCanvas.getContext('2d');
+      if (!finalCtx) throw new Error('Không khởi tạo được Canvas xuất.');
+
+      finalCtx.drawImage(
+        rawCanvas,
+        cropX,
+        cropY,
+        cropW,
+        cropH,
+        0,
+        0,
+        cropW,
+        cropH
+      );
+
+      const rawBlob = await new Promise<Blob>((resolve, reject) => {
+        finalCanvas.toBlob(
+          (blob) =>
+            blob ? resolve(blob) : reject(new Error('Lỗi xuất ảnh PNG.')),
+          'image/png'
+        );
+      });
+
+      // 4. Chuẩn ACS 1996: 40px = 14.40pt (0.2 inch) => 200 DPI ở tỷ lệ 1x
+      const BASE_SVG_DPI = 200;
+      return await injectPngDpi(rawBlob, BASE_SVG_DPI * scale);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  await navigator.clipboard.write([
+    new ClipboardItem({ 'image/png': createPngBlob() }),
+  ]);
+}
